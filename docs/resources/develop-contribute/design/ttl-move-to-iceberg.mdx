@@ -1,0 +1,266 @@
+---
+description: 'Design for moving a whole expired MergeTree part into an Iceberg table with TTL TO TABLE.'
+sidebarTitle: 'TTL move to Iceberg'
+slug: /development/ttl-move-to-iceberg
+title: 'TTL move of a whole part to an Iceberg table'
+doc_type: 'guide'
+keywords: ['ttl', 'iceberg', 'merge tree', 'tiered storage', 'design']
+---
+
+<Note>
+This page is a design proposal. `TTL ... TO TABLE` is not implemented. The behavior below is the contract an implementation has to meet.
+</Note>
+
+## Summary {#summary}
+
+A `MergeTree` table can archive a part that has fully expired a move rule by writing every row of that part into an Iceberg table and then removing the part.
+
+The statement is:
+
+```sql
+TTL d + INTERVAL 30 DAY TO TABLE cold_iceberg
+```
+
+The move is part-grained. The part is eligible when the maximum value of the TTL expression in the part is less than or equal to the current time, which is the same predicate `TO DISK` and `TO VOLUME` already use. Rows are rewritten through the existing Iceberg insert path, so the Iceberg table keeps its own partition spec and sort order. After the Iceberg snapshot is committed, the source part is removed. Queries on the `MergeTree` table no longer see those rows. Queries on the Iceberg table do.
+
+## Motivation {#motivation}
+
+`TO DISK` and `TO VOLUME` move a part between disks of one storage policy by cloning `MergeTree` files. The bytes stay in `MergeTree` format, and the part stays in the same table. Iceberg is a different table, a different file layout, and a catalog commit. Cloning a part directory onto an object-storage disk does not produce an Iceberg snapshot, and an Iceberg data file is not a `MergeTree` part.
+
+Hot data can stay in `MergeTree`. Cold data that other engines already read as Iceberg needs a commit of data files, a manifest, and a snapshot. This design connects the existing part-level move predicate to the existing `IcebergWriteSession` commit.
+
+## Scope {#scope}
+
+The unit of work is one active `MergeTree` part, or each active part of a partition named by `ALTER`. Every row stored in that part is written. The part is then removed.
+
+The following stays out of this design and needs its own proposal:
+
+- Moving only the rows inside a part whose TTL value is already due, and rewriting the part so the remaining rows stay.
+- Serving the archived rows from `SELECT` on the source `MergeTree` table.
+- A `DELETE` TTL that removes rows from the Iceberg table.
+- Passing one part through several Iceberg tables as later rules become due.
+- Writing to Iceberg during `INSERT`.
+- A destination engine whose name ends in `Cluster`.
+
+`ALTER TABLE ... MOVE PARTITION ... TO TABLE` between two `MergeTree` tables stays as it is. `TTL ... TO TABLE` accepts an Iceberg destination only.
+
+## User-visible behavior {#user-visible-behavior}
+
+### Syntax {#syntax}
+
+`TO TABLE` is the move action. The table name is parsed the same way as `ALTER TABLE ... MOVE PARTITION ... TO TABLE`, including an optional database. `IF EXISTS` has the same position as in `TO DISK IF EXISTS`.
+
+```sql
+CREATE TABLE hot
+(
+    d Date,
+    id UInt64,
+    payload String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(d)
+ORDER BY (d, id)
+TTL d + INTERVAL 7 DAY TO VOLUME 's3',
+    d + INTERVAL 30 DAY TO TABLE cold_iceberg,
+    d + INTERVAL 400 DAY DELETE;
+```
+
+```sql
+ALTER TABLE hot MOVE PART '202401_1_1_0' TO TABLE cold_iceberg;
+ALTER TABLE hot MOVE PARTITION '202401' TO TABLE analytics.cold_iceberg;
+ALTER TABLE hot MODIFY TTL d + INTERVAL 30 DAY TO TABLE IF EXISTS cold_iceberg;
+```
+
+`Keyword::TO_TABLE` already exists for `ALTER`. The TTL parser in `ParserTTLElement` learns the same clause. `DataDestinationType::TABLE` already exists and is stored on `ASTTTLElement`.
+
+An explicit `ALTER ... MOVE PART` or `MOVE PARTITION` exports the named part or every active part of the named partition without consulting the TTL clock. The background task is what waits for the TTL.
+
+### Whole part {#whole-part}
+
+`selectTTLDescriptionForTTLInfos` is called with `use_max = true`. It reads `moves_ttl` in the part's `ttl.txt`. The value it compares with the current time is the maximum TTL timestamp in the part, so the latest row decides.
+
+A part that still contains any row with a TTL timestamp in the future stays in `MergeTree` until that row is due as well. Partitioning by the TTL time expression keeps each part inside one time bucket, which is what makes a whole-part archive line up with a retention boundary. A part that mixes fresh and expired rows waits.
+
+An empty part whose move rule is due is removed and produces no Iceberg snapshot.
+
+### Where the rows are written {#where-the-rows-are-written}
+
+The Iceberg table's partition spec and sort order are applied by `ChunkPartitioner` and `IcebergStorageSink`, the same way an `INSERT` into that table works. One `MergeTree` part may become several Iceberg data files. Those files are committed as one snapshot. Early commits controlled by `iceberg_insert_snapshot_interval_minutes` are not used on this path, so a failed export does not publish a prefix of the part.
+
+Physical columns are exported: ordinary columns, `DEFAULT` columns, and `MATERIALIZED` columns, as stored in the part. `ALIAS` and `EPHEMERAL` columns are omitted. Skip indexes, projections, and the `MergeTree` partition key are not written as columns. Column TTL that has already cleared a column is preserved as stored. The export does not recompute it.
+
+### Reads after the move {#reads-after-the-move}
+
+The source table and the Iceberg table are queried separately. A user who wants one result builds a view:
+
+```sql
+CREATE VIEW all AS
+SELECT * FROM hot
+UNION ALL
+SELECT * FROM cold_iceberg;
+```
+
+There is no watermark and no automatic union inside the `MergeTree` reader.
+
+## Existing mechanisms {#existing-mechanisms}
+
+| Piece | Today | Role in this design |
+| --- | --- | --- |
+| `TTLMode::MOVE`, `moves_ttl` | Min and max per move expression, computed in `MergeTreeDataWriter` when the part is written | Unchanged. The destination is table metadata, not part metadata |
+| `MergeTreePartsMover::selectPartsForMove` | Reserves a disk or volume and `clonePart` copies `MergeTree` files | Disk and volume rules only. A `TABLE` rule must not reserve a disk |
+| `getDestinationForMoveTTL` | Returns a volume or a disk from the storage policy | Returns nothing for `TABLE`. Callers must not report that as a missing volume |
+| `ALTER ... MOVE PARTITION TO TABLE` | `StorageMergeTree::movePartitionToTable` clones parts into another `MergeTree` | Iceberg destination uses a new branch. The `MergeTree` branch stays |
+| `IcebergWriteSession` | Reads table metadata, writes data files, commits one snapshot, retries a lost commit against the new parent | The commit path for the exported part |
+| `FileNamesGenerator::generateDataFileName` | Random UUID in the file name | TTL export needs a name derived from the part checksum |
+| `currently_moving_parts` | Stops a second disk move from selecting the same part | Does not stop a merge. The export also registers the part in `currently_merging_mutating_parts` |
+| `ReplicatedMergeTreeLogEntry::DROP_PART` | Removes one part on every replica | Removes the source part after a confirmed Iceberg commit |
+
+`tryReserveSpacePreferringTTLRules` runs on insert and on merge. A `TABLE` rule must be ignored there. Insert writes the part to the storage policy as usual, including a part that is already fully expired. The background task exports it later.
+
+## Metadata {#metadata}
+
+The TTL clause is stored as SQL in the table definition, through `ASTTTLElement::formatImpl`. The AST JSON form (`writeJSON` and `readJSON`) has to round-trip the database and table. A single string is not enough, because a database or table name can contain a dot. The identifier is an AST child, filled by the same database-and-table parse `ALTER` uses.
+
+`ttl.txt` does not gain a destination field. `MergeTreeDataWriter` already evaluates every move rule into `moves_ttl`, keyed by the expression's result column.
+
+Loading metadata on startup, `ATTACH`, and replication must accept the clause when `allow_experimental_ttl_move_to_table` is off. Execution checks the setting. A table created while the setting was on still starts when the setting is off, and the background task does nothing until it is on again.
+
+## Validation {#validation}
+
+`CREATE` and `ALTER MODIFY TTL` resolve the destination when `IF EXISTS` is absent.
+
+- The table exists in `DatabaseCatalog` and is not temporary.
+- Its engine is `Iceberg`, `IcebergS3`, `IcebergAzure`, `IcebergLocal`, or `IcebergHDFS`.
+- It is not the source table.
+- Every physical source column exists in the Iceberg schema with a type that `INSERT` into that table accepts.
+- Every Iceberg column that the source does not have is optional for insert.
+
+`IF EXISTS` skips the missing-table check at DDL time, matching `TO DISK IF EXISTS`. A destination that exists and is not Iceberg is still rejected.
+
+The check runs again at export time. An Iceberg schema change, a dropped table, or a type mismatch aborts that attempt. The part stays active. With `IF EXISTS`, a missing destination is skipped and logged. Without it, a destination that disappeared after DDL throws, and the background task retries later.
+
+## Selecting a part {#selecting-a-part}
+
+The background task runs on the same assignee as disk moves, so `SYSTEM STOP MOVES` and `SYSTEM START MOVES` cover it. `SYSTEM STOP TTL MERGES` stays limited to TTL merges (`DELETE`, `GROUP BY`, `RECOMPRESS`).
+
+`scheduleDataMovingJob` keeps the current disk-move selection. Separately, it looks for `TABLE` rules:
+
+1. Skip parts assigned to a merge, a mutation, or a move (`partIsAssignedToBackgroundOperation`, `currently_moving_parts`).
+2. Call `selectTTLDescriptionForTTLInfos` on `getMoveTTLs()` and `part->ttl_infos.moves_ttl` with `use_max = true`.
+3. Keep the part when the winning rule has `destination_type == TABLE` and the part has no unapplied patch parts and no unapplied metadata mutations. Those two guards are the ones `movePartitionToTable` already applies.
+
+Among due rules, the existing loop keeps the rule with the greatest TTL time. Equal times keep the later rule in the `TTL` list. A part whose winning due rule is `DISK` or `VOLUME` is left to `MergeTreePartsMover`.
+
+One table exports one part at a time. The Iceberg catalog commit is the limit. A concurrency setting can be added later if a single commit at a time is not enough.
+
+## Export of one part {#export-of-one-part}
+
+The identity of an attempt is the source table UUID (`StorageID::uuid`) plus `part->checksums.getTotalChecksumHex()`.
+
+1. Pin the part for the whole attempt. On a non-replicated table, insert it into `currently_merging_mutating_parts` so `MergeTreeMergePredicate` will not merge it. On `ReplicatedMergeTree`, also take the drop-replace intent `movePartitionToTable` uses (`addDropReplaceIntent` on that part's block range) and wait until operations in that range finish. `currently_moving_parts` is set as well so a disk move does not select it. The pin is what keeps the part's files available: a committed part is immutable, and a merge that covers it would delete those files.
+2. If a receipt or an Iceberg snapshot summary already records this checksum, skip to removal.
+3. Read the part with the ordinary part reader, projected to the physical columns accepted in [Validation](#validation). Feed the chunks to one `IcebergWriteSession` and one sink.
+4. Name data files `{data_location}/ttl-move/{source_uuid}/{checksum}-{seq}.{format}` instead of the random name from `generateDataFileName`. A part that the writer splits uses increasing `seq`.
+5. Commit once through `IcebergWriteSession::commit`. The snapshot summary stores `clickhouse.ttl-move.source-table-uuid`, `clickhouse.ttl-move.part-name`, `clickhouse.ttl-move.part-checksum`, and `clickhouse.ttl-move.rows`. Unknown summary keys are ignored by other Iceberg readers.
+6. After the commit is confirmed, write the receipt, then remove the source part. Release the pin only after the removal has been committed locally (non-replicated) or the `DROP_PART` log entry has been enqueued (replicated).
+
+Removal uses the same path as `ALTER TABLE ... DROP PART`. On `ReplicatedMergeTree` that path is `ReplicatedMergeTreeLogEntry::DROP_PART`, so every replica drops the part. The replica that holds the export lock is the one that enqueues it.
+
+A clean commit failure follows the existing session cleanup: uncommitted data files are removed, the receipt is absent, and the part stays. The task retries.
+
+`IcebergWriteSession` can report that a commit's outcome is unknown (`commit_outcome_unknown`): the snapshot might already be published. In that state the task does not delete the data files and does not start a second write. It re-reads Iceberg metadata. If the summary for this checksum is there, it writes the receipt and removes the part. If the summary is not there, it throws and leaves the part in place. The next attempt repeats the metadata check.
+
+## Idempotency {#idempotency}
+
+Appending the same rows twice is the failure this protocol exists to prevent. The window is a crash after the Iceberg commit and before the source part is gone.
+
+The receipt is the record that this checksum was committed:
+
+- `ReplicatedMergeTree`: a persistent ZooKeeper node `{zookeeper_path}/ttl_move_to_table/{checksum}` holding the snapshot id, part name, and destination table id.
+- Other `MergeTree` tables: a file `ttl_move_receipts/{checksum}` on the table disk, with the same contents.
+
+The receipt is written only after a confirmed commit, and before `DROP PART`. A retry that sees the receipt, or sees the checksum in a snapshot summary, does not write again. It removes the source part if that part is still active.
+
+The receipt is deleted after the source part is no longer active on this replica. A leftover receipt is safe: a later attempt observes it and only tries to remove the part.
+
+Snapshot history can be expired. The receipt covers that for any retry after the receipt write. The remaining window is a crash in the gap between a confirmed commit and the receipt write, followed by expiry of that snapshot before the retry. The implementation closes the common case by writing the receipt in the same thread immediately after the confirmed commit. If `commit_outcome_unknown` is set and the summary is gone, the task fails the attempt and leaves the part. It does not append another copy.
+
+## Replication {#replication}
+
+Iceberg is shared by every replica. Disk TTL moves are not: each replica clones its own part. Exactly one replica may commit the snapshot.
+
+The exporting replica creates an ephemeral ZooKeeper node `{zookeeper_path}/ttl_move_to_table/inflight/{checksum}` with its replica name. The creator runs [Export of one part](#export-of-one-part). Other replicas do not write Iceberg. They apply the `DROP_PART` log entry when it arrives.
+
+If the holder dies, the ephemeral node disappears. The next replica creates it and starts at the receipt and summary check. A commit that already happened becomes a removal only. A commit that did not happen becomes a full export.
+
+Replicas do not export a part that this replica does not have locally. The replica that owns the inflight node must have the part. Selection runs locally, as disk moves do.
+
+## Other TTL rules {#other-ttl-rules}
+
+`TO TABLE` removes the part, so a later rule never sees it. `TO VOLUME` leaves the part in the table, so a later rule can still match.
+
+```sql
+TTL d + INTERVAL 7 DAY TO VOLUME 's3',
+    d + INTERVAL 30 DAY TO TABLE cold_iceberg,
+    d + INTERVAL 400 DAY DELETE
+```
+
+Until every row in the part is 7 days old, the part stays on the default volume. Once the maximum is 7 days old and not yet 30 days old, the winning due rule is `TO VOLUME`, and the existing mover runs. Once the maximum is 30 days old, the winning due rule is `TO TABLE`: the part is written to `cold_iceberg` and removed. The `DELETE` rule applies only to rows that are still in the `MergeTree` table.
+
+Two `TO TABLE` rules do not chain. The part is exported by whichever `TO TABLE` rule is the winning due rule at selection time. A later Iceberg destination does not receive it afterwards. One archive table is the supported shape.
+
+`GROUP BY` and `RECOMPRESS` stay on the merge path. They do not export to Iceberg.
+
+## Controls {#controls}
+
+`allow_experimental_ttl_move_to_table` is a boolean server setting, default `false`, level experimental. While it is false:
+
+- `CREATE` and `ALTER MODIFY TTL` reject `TO TABLE`.
+- `ALTER ... MOVE PART` and `MOVE PARTITION` to an Iceberg table throw.
+- The background task does not export. Metadata that already contains the clause still loads.
+
+`SYSTEM STOP MOVES` stops the background export. An `ALTER` that is already running finishes or fails on its own query cancellation. It is not a background move.
+
+## Observability {#observability}
+
+`PartLogElement::Type` gains `MOVE_PART_TO_TABLE = 9`. Existing numeric values stay. The event carries the source part name, row count, duration, destination database and table, and the Iceberg snapshot id. Those last two are new fields on `PartLogElement`. Overloading `disk_name` would hide the destination.
+
+Profile events `TTLMoveToTableParts` and `TTLMoveToTableRows` count committed exports. A failed attempt is visible as the exception in the server log and as a `part_log` row with an error, the same way a failed `MOVE_PART` is recorded. The part remains queryable.
+
+## Implementation stages {#implementation-stages}
+
+Each stage is independently testable. Later stages call the primitive from the earlier one.
+
+1. **Synchronous export.** `StorageMergeTree::movePartitionToTable` and `StorageReplicatedMergeTree::movePartitionToTable` gain an Iceberg branch. `ParserTTLElement` is unchanged in this stage. `ALTER ... MOVE PART` and `MOVE PARTITION` to an Iceberg table run the export and the removal, including the receipt and the `commit_outcome_unknown` behavior.
+2. **TTL syntax.** `ParserTTLElement`, `ASTTTLElement` SQL and JSON formatting, and the DDL validation in [Validation](#validation). `getDestinationForMoveTTL` and `tryReserveSpacePreferringTTLRules` ignore `TABLE`. The background task is still idle.
+3. **Background task.** `scheduleDataMovingJob` selects at most one fully expired part and runs the stage-1 primitive. `SYSTEM STOP MOVES` disables it. The experimental setting gates DDL and execution.
+4. **Observability.** `part_log` event and the two profile events.
+
+Files the stages touch:
+
+- `src/Parsers/ExpressionElementParsers.cpp`, `src/Parsers/ASTTTLElement.h`, `src/Parsers/ASTTTLElement.cpp`
+- `src/Storages/TTLDescription.cpp` for DDL checks that need the destination table
+- `src/Storages/MergeTree/MergeTreeData.cpp` (`getDestinationForMoveTTL`, `tryReserveSpacePreferringTTLRules`, `scheduleDataMovingJob`)
+- `src/Storages/StorageMergeTree.cpp`, `src/Storages/StorageReplicatedMergeTree.cpp`
+- `src/Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h`, `IcebergWrites.cpp`, `FileNamesGenerator.h`, `FileNamesGenerator.cpp`, `MetadataGenerator.cpp`
+- `src/Interpreters/PartLog.h` and the `system.part_log` column list
+
+User-facing reference text for `MergeTree` TTL is generated from the engine registration in `src/Storages/MergeTree/registerStorageMergeTree.cpp`. That text is updated in stage 2, when the syntax exists. This design page stays a proposal until the feature is enabled by default, and is then replaced by that reference.
+
+## Tests {#tests}
+
+Stateless tests are enough. `IcebergLocal` already runs in `tests/queries/0_stateless`. ZooKeeper is available there for one server with two `ReplicatedMergeTree` replicas. This does not need an integration test.
+
+- A part whose `moves_ttl` max is due appears in the Iceberg table and disappears from the source. A part whose max is still in the future stays, including when some of its rows are already due.
+- The Iceberg partition spec differs from `PARTITION BY` of the source. Rows land in the Iceberg partitions.
+- A second run after a successful export does not add rows. A failpoint after the confirmed commit and before `DROP PART` is resumed by a retry that finds the receipt and does not add rows.
+- A failpoint that sets `commit_outcome_unknown` without a visible summary leaves the source part in place and does not add a second Iceberg copy on retry.
+- Schema mismatch fails `CREATE`. `IF EXISTS` allows a missing destination and skips the background export.
+- `TO VOLUME` followed by `TO TABLE` moves the part to the volume first and exports it only after the later rule is due.
+- Two replicas produce one Iceberg snapshot. The replica that does not hold the inflight node only applies `DROP_PART`.
+- `SYSTEM STOP MOVES` leaves a due part in the source table.
+- `allow_experimental_ttl_move_to_table = 0` rejects new DDL and does not export.
+
+## Left for later {#left-for-later}
+
+Row-level archival, reading archived rows through the source table, deleting expired Iceberg data, and insert-time export are separate designs. They do not change the part-level protocol above. A table that needs a finer archive boundary partitions by the TTL time expression so each part becomes fully due together.

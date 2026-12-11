@@ -52,6 +52,12 @@
       ]
     },
     {
+      "group": "Designs",
+      "pages": [
+        "resources/develop-contribute/design/ttl-move-to-iceberg"
+      ]
+    },
+    {
       "group": "Roadmap",
       "pages": [
         "resources/develop-contribute/roadmap"
