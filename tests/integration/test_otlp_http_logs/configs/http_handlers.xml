@@ -1,0 +1,16 @@
+<clickhouse>
+    <http_handlers>
+        <rule>
+            <url>/v1/logs</url>
+            <handler>
+                <type>otlp_logs</type>
+                <database>default</database>
+                <table>otel_logs</table>
+                <max_request_bytes>512</max_request_bytes>
+                <max_log_records>2</max_log_records>
+                <max_expanded_bytes>2048</max_expanded_bytes>
+            </handler>
+        </rule>
+        <defaults/>
+    </http_handlers>
+</clickhouse>

@@ -24,7 +24,8 @@ struct HTTPHandlerConnectionConfig;
 /// - and the request_credentials instance will be dropped.
 ///
 /// Returns false when the user is not authenticated yet:
-/// - the HTTP_UNAUTHORIZED response is sent with the "WWW-Authenticate" header
+/// - HTTP_UNAUTHORIZED and the WWW-Authenticate header are set. Protocol handlers
+///   with their own error body pass send_challenge=false and send the response themselves.
 /// - the `request_credentials` instance must be preserved until the next request or until any exception.
 ///
 /// Throws an exception if authentication failed.
@@ -36,6 +37,7 @@ bool authenticateUserByHTTP(
     std::unique_ptr<Credentials> & request_credentials,
     const HTTPHandlerConnectionConfig & connection_config,
     ContextPtr global_context,
-    LoggerPtr log);
+    LoggerPtr log,
+    bool send_challenge = true);
 
 }

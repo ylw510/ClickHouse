@@ -5,6 +5,7 @@
 #include <Server/IServer.h>
 #include <Server/IndexRequestHandler.h>
 #include <Server/InterserverIOHTTPHandler.h>
+#include <Server/OTLP/OTLPLogsRequestHandler.h>
 #include <Server/PrometheusMetricsWriter.h>
 #include <Server/PrometheusRequestHandlerFactory.h>
 #include <Server/ReplicasStatusHandler.h>
@@ -281,6 +282,11 @@ static inline auto createHandlersFactoryFromConfig(
             else if (handler_type == "predefined_query_handler")
             {
                 main_handler_factory->addHandler(createPredefinedHandlerFactory(server, config, prefix + "." + key, common_headers_override, default_session_user));
+            }
+            else if (handler_type == "otlp_logs")
+            {
+                main_handler_factory->addHandler(
+                    createOTLPLogsHandlerFactory(server, config, prefix + "." + key, common_headers_override));
             }
             else if (handler_type.starts_with("prometheus"))
             {

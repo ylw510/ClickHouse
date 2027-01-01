@@ -1168,6 +1168,7 @@ Each of these are discussed below:
   - [`dynamic_query_handler`](#dynamic_query_handler)
   - [`static`](#static)
   - [`redirect`](#redirect)
+  - [`otlp_logs`](#otlp-logs)
 
   And the following parameters:
   - `query` — use with `predefined_query_handler` type, executes query when the handler is called.
@@ -1551,6 +1552,84 @@ For instance this is how you can automatically add set user to `play` for ClickH
     </http_handlers>
 </clickhouse>
 ```
+
+### Ingest OpenTelemetry logs with `otlp_logs` {#otlp-logs}
+
+The `otlp_logs` handler accepts binary [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/#otlphttp) log requests on an existing HTTP or HTTPS port.
+It is enabled only by an explicit server configuration rule and requires a build with `ENABLE_OTLP_PROTOBUFS`.
+Use this handler to send logs from an SDK or an OpenTelemetry Collector to a fixed table.
+
+Create the target table before sending logs. The following columns match the OpenTelemetry Collector ClickHouse exporter's map schema with `EventName`.
+The handler inserts these columns by name. Additional materialized columns are allowed.
+
+```sql
+CREATE TABLE default.otel_logs
+(
+    Timestamp DateTime64(9, 'UTC'),
+    TraceId String,
+    SpanId String,
+    TraceFlags UInt8,
+    SeverityText LowCardinality(String),
+    SeverityNumber UInt8,
+    ServiceName LowCardinality(String),
+    Body String,
+    ResourceSchemaUrl LowCardinality(String),
+    ResourceAttributes Map(LowCardinality(String), String),
+    ScopeSchemaUrl LowCardinality(String),
+    ScopeName String,
+    ScopeVersion LowCardinality(String),
+    ScopeAttributes Map(LowCardinality(String), String),
+    LogAttributes Map(LowCardinality(String), String),
+    EventName String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(Timestamp)
+ORDER BY (ServiceName, Timestamp);
+```
+
+Add a rule under `http_handlers` in the server configuration. Keep `<defaults/>` to retain the standard HTTP endpoints.
+
+```xml
+<clickhouse>
+    <http_handlers>
+        <rule>
+            <url>/v1/logs</url>
+            <handler>
+                <type>otlp_logs</type>
+                <database>default</database>
+                <table>otel_logs</table>
+                <max_request_bytes>67108864</max_request_bytes>
+                <max_log_records>100000</max_log_records>
+                <max_expanded_bytes>134217728</max_expanded_bytes>
+            </handler>
+        </rule>
+        <defaults/>
+    </http_handlers>
+</clickhouse>
+```
+
+Grant the sending user `INSERT` on `default.otel_logs`. Supply an explicit username with HTTP Basic authentication or the
+`X-ClickHouse-User` and `X-ClickHouse-Key` headers over HTTPS. Query parameters are rejected.
+For an SDK supporting OpenTelemetry environment variables, configure the authentication headers in your secret manager
+and set the signal-specific endpoint to the full path.
+
+```bash
+export OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://clickhouse.example.com:8443/v1/logs
+```
+
+Each `POST` carries one `ExportLogsServiceRequest` with `Content-Type: application/x-protobuf` and optional `Content-Encoding: gzip`.
+The three optional limits above show their defaults. They bound the encoded and decompressed request size, the record count,
+and the estimated size of the expanded rows, including attributes repeated across records. A batch exceeding a limit receives HTTP 413.
+
+`Timestamp` uses the event timestamp in nanoseconds, falling back to the observed timestamp and then the Unix epoch.
+Valid trace and span IDs become lowercase hexadecimal strings. Missing or invalid IDs become empty strings.
+`Body` and attribute values use plain strings for scalars, Base64 for bytes and compact JSON for objects and arrays.
+The table does not preserve all original OTLP value types or dropped-attribute counts.
+
+The handler validates the complete batch before submitting a synchronous `INSERT`. An empty batch succeeds without an insert.
+HTTP 200 with an empty Protobuf message confirms success. Invalid input receives HTTP 400.
+If the connection fails after the insert, retrying a request can duplicate log records.
 
 ## HTTP response headers {#http-response-headers}
 

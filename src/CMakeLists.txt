@@ -523,6 +523,7 @@ endif()
 
 add_object_library(clickhouse_server Server)
 add_object_library(clickhouse_server_http Server/HTTP)
+add_object_library(clickhouse_server_otlp Server/OTLP)
 add_object_library(clickhouse_server_iceberg_rest_catalog Server/IcebergRESTCatalog)
 
 # Track dependencies for #embed directives so that changes to embedded files trigger recompilation.
@@ -1017,6 +1018,10 @@ target_link_libraries(dbms PUBLIC ch_contrib::consistent_hashing)
 
 if (TARGET ch_contrib::usearch)
     target_link_libraries(dbms PUBLIC ch_contrib::usearch)
+endif()
+
+if (TARGET ch_contrib::otlp_protobufs)
+    target_link_libraries(dbms PUBLIC ch_contrib::otlp_protobufs)
 endif()
 
 if (TARGET ch_contrib::prometheus_protobufs)

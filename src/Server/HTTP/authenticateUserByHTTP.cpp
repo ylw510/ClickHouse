@@ -1,3 +1,4 @@
+#include <Server/HTTP/authenticateUserByHTTP.h>
 #include <Access/Authentication.h>
 #include <Access/Credentials.h>
 #include <Access/ExternalAuthenticators.h>
@@ -89,16 +90,8 @@ bool authenticateUserByHTTP(
     std::unique_ptr<Credentials> & request_credentials,
     const HTTPHandlerConnectionConfig & connection_config,
     ContextPtr global_context,
-    LoggerPtr log);
-bool authenticateUserByHTTP(
-    const HTTPServerRequest & request,
-    const HTMLForm & params,
-    HTTPServerResponse & response,
-    Session & session,
-    std::unique_ptr<Credentials> & request_credentials,
-    const HTTPHandlerConnectionConfig & connection_config,
-    ContextPtr global_context,
-    LoggerPtr log)
+    LoggerPtr log,
+    bool send_challenge)
 {
     /// Get the credentials created by the previous call of authenticateUserByHTTP() while handling the previous HTTP request.
     auto current_credentials = std::move(request_credentials);
@@ -347,7 +340,8 @@ bool authenticateUserByHTTP(
                 throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: 'Negotiate' HTTP Authorization failure");
 
             response.setStatusAndReason(HTTPResponse::HTTP_UNAUTHORIZED);
-            response.send();
+            if (send_challenge)
+                response.send();
             /// Keep the credentials for next HTTP request. A client can handle HTTP_UNAUTHORIZED and send us more credentials with the next HTTP request.
             request_credentials = std::move(current_credentials);
             return false;
@@ -400,7 +394,8 @@ bool authenticateUserByHTTP(
             response.set("WWW-Authenticate", "Basic realm=\"" + required_credentials.getRealm() + "\"");
 
         response.setStatusAndReason(HTTPResponse::HTTP_UNAUTHORIZED);
-        response.send();
+        if (send_challenge)
+            response.send();
         /// Keep the credentials for next HTTP request. A client can handle HTTP_UNAUTHORIZED and send us more credentials with the next HTTP request.
         request_credentials = std::move(current_credentials);
         return false;
@@ -415,7 +410,8 @@ bool authenticateUserByHTTP(
             response.set("WWW-Authenticate", "Negotiate realm=\"" + required_credentials.getRealm() + "\"");
 
         response.setStatusAndReason(HTTPResponse::HTTP_UNAUTHORIZED);
-        response.send();
+        if (send_challenge)
+            response.send();
         /// Keep the credentials for next HTTP request. A client can handle HTTP_UNAUTHORIZED and send us more credentials with the next HTTP request.
         request_credentials = std::move(current_credentials);
         return false;
