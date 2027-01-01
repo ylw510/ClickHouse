@@ -19,6 +19,7 @@ struct ClosedPane
 {
     Int64 pane = 0;
     Chunks chunks;
+    size_t allocated_bytes = 0;
 };
 
 class PaneStates
@@ -27,7 +28,7 @@ public:
     PaneStates(const StreamingAggregationParams & params_, const PaneGrid & grid_, const KeysCounterPtr & keys_counter_);
 
     StatesTable & getOrOpenPane(Int64 pane);
-    std::optional<ClosedPane> tryCloseOldestPane(Int64 watermark);
+    std::optional<ClosedPane> tryCloseOldestPane(Int64 watermark, bool measure_retained_bytes = false);
     VectorWithMemoryTracking<ClosedPane> closeAllPanes();
 
     [[nodiscard]] bool empty() const;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/Streaming/Aggregation/States/StatesLayout.h>
+#include <Processors/Streaming/Aggregation/StreamingState.h>
 
 #include <Interpreters/AggregateDescription.h>
 
@@ -31,6 +32,10 @@ struct StreamingAggregationParams
     const AggregateDescriptions aggregates;
     const VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> argument_positions;
     const StatesLayout states_layout;
+
+    const UInt64 max_closed_pane_bytes = 0;
+    const UInt64 min_free_disk_space = 0;
+    StreamingStatePtr state;
 
 public:
     static StreamingAggregationParams create(const Block & input_header, Names keys, AggregateDescriptions aggregates, const Settings & settings);

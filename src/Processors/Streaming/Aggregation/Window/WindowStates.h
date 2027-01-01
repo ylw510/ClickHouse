@@ -2,11 +2,10 @@
 
 #include <Processors/Chunk.h>
 #include <Processors/Streaming/Aggregation/StreamingAggregationParams.h>
+#include <Processors/Streaming/Aggregation/Window/ClosedPaneStore.h>
 #include <Processors/Streaming/Aggregation/Window/Panes/PaneStates.h>
 
 #include <Core/Streaming/Time/PaneGrid.h>
-
-#include <Common/MapWithMemoryTracking.h>
 
 #include <limits>
 #include <optional>
@@ -28,13 +27,15 @@ public:
     void addPaneStates(Int64 pane, const Columns & columns, size_t rows);
     std::optional<ClosedWindow> tryCloseOldestWindow(Int64 watermark);
 
+    size_t spillableBytes() const { return closed_panes.spillableBytes(); }
+    size_t spill(size_t at_least_bytes) { return closed_panes.spill(at_least_bytes); }
+
 private:
     const StreamingAggregationParams params;
     const PaneGrid grid;
-    const KeysCounterPtr keys_counter;
 
     PaneStates pane_states;
-    MapWithMemoryTracking<Int64, Chunks> closed_panes;
+    ClosedPaneStore closed_panes;
     Int64 next_window_start = std::numeric_limits<Int64>::min();
 };
 

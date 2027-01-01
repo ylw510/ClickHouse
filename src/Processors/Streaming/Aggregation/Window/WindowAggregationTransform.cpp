@@ -2,6 +2,8 @@
 #include <Processors/Streaming/Aggregation/Window/Panes/PaneStartColumn.h>
 #include <Processors/Streaming/Markers.h>
 
+#include <Interpreters/TemporaryDataOnDisk.h>
+
 #include <Core/Streaming/StreamColumns.h>
 
 #include <Columns/ColumnConst.h>
@@ -177,6 +179,30 @@ WindowAggregationTransform::WindowAggregationTransform(SharedHeader input_header
     , window_states(params_, grid_, keys_counter_)
 {
     validateHeaderHasPaneStartColumn(*input_header_);
+}
+
+std::span<ISpillable * const> WindowAggregationTransform::getSpillables()
+{
+    if (!params.state->spill_scope)
+        return {};
+    return {spillables.data(), spillables.size()};
+}
+
+ProcessorMemoryStats WindowAggregationTransform::getMemoryStats() const
+{
+    const size_t bytes = window_states.spillableBytes();
+    if (!bytes)
+        return {};
+
+    const size_t buffer_size = params.state->spill_scope->getSettings().buffer_size;
+    return {
+        .spillable_memory_bytes = static_cast<Int64>(bytes),
+        .need_reserved_memory_bytes = static_cast<Int64>(getTemporaryFileWriteBuffersSize(buffer_size))};
+}
+
+size_t WindowAggregationTransform::spill(size_t at_least_bytes)
+{
+    return window_states.spill(at_least_bytes);
 }
 
 Block WindowAggregationTransform::transformHeader(const StreamingAggregationParams & params, const DataTypePtr & time_attribute_type)

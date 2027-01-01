@@ -12612,6 +12612,21 @@ feature; additional capabilities may be gated by their own settings.
 )", EXPERIMENTAL | FEATURE_GATE, \
         {"26.6", false, false, "New setting"}) \
      \
+    DECLARE(UInt64, max_bytes_in_streaming_aggregation_closed_panes, 0, R"(
+Sets the budget in bytes for the estimated resident size of closed panes shared by
+overlapping `HOP` windows. All output partitions of one aggregation step share
+the budget. New fragments that do not fit are written to temporary storage and
+read back for each window that uses them. The workload scheduler can also request
+that resident fragments be spilled.
+
+Zero disables spilling. The estimate counts the shared arena once per fragment
+and the allocated capacity of its columns. It excludes allocations outside the
+arena made by aggregate functions. Open panes, merging a window, and reading
+and writing temporary data need additional memory. Use `max_memory_usage` to
+limit the whole query. This setting has no effect on `TUMBLE` or global aggregation.
+)", EXPERIMENTAL, \
+        {"27.1", 0, 0, "New setting to spill closed panes of streaming aggregations."}) \
+    \
     DECLARE_WITH_ALIAS(Bool, allow_statistics_optimize, true, R"(
 Allows using statistics to optimize queries
 )", 0, allow_statistic_optimize, \

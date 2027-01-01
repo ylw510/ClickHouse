@@ -24,12 +24,14 @@ StatesTable & PaneStates::getOrOpenPane(Int64 pane)
     return *table;
 }
 
-std::optional<ClosedPane> PaneStates::tryCloseOldestPane(Int64 watermark)
+std::optional<ClosedPane> PaneStates::tryCloseOldestPane(Int64 watermark, bool measure_retained_bytes)
 {
     const auto oldest = panes.begin();
     if (oldest != panes.end() && isPaneClosed(grid, oldest->first, watermark))
     {
-        ClosedPane closed_pane{oldest->first, oldest->second->convertToStatesChunks()};
+        ClosedPane closed_pane;
+        closed_pane.pane = oldest->first;
+        closed_pane.chunks = oldest->second->convertToStatesChunks(measure_retained_bytes ? &closed_pane.allocated_bytes : nullptr);
         panes.erase(oldest);
         return closed_pane;
     }

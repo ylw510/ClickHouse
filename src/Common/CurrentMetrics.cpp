@@ -55,6 +55,11 @@
     M(ParallelCompressedWriteBufferWait, "Number of threads in all instances of ParallelCompressedWriteBuffer that are currently waiting for buffer to become available for writing") \
     M(TotalTemporaryFiles, "Number of temporary files created") \
     M(TemporaryFilesForSort, "Number of temporary files created for external sorting") \
+    M(TemporaryFilesForStreamingAggregation, "Number of temporary files holding closed panes of streaming aggregations.") \
+    M(StreamingAggregationOpenPaneBytes, "Estimated bytes in open pane state tables of streaming aggregations, including local and merged states.") \
+    M(StreamingAggregationClosedPaneBytes, "Estimated resident bytes retained for closed panes of overlapping streaming windows.") \
+    M(StreamingAggregationWindowMergeBytes, "Estimated bytes in temporary state tables merging panes of streaming windows.") \
+    M(StreamingAggregationGlobalBytes, "Estimated bytes in global streaming aggregation state tables.") \
     M(TemporaryFilesForAggregation, "Number of temporary files created for external aggregation") \
     M(TemporaryFilesForJoin, "Number of temporary files created for JOIN") \
     M(TemporaryFilesForSet, "Number of temporary files created for `IN` sets in external memory") \

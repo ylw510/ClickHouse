@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Streaming/Aggregation/WindowAggregationStep.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/Streaming/Aggregation/describeStreamingAggregation.h>
 #include <Processors/Streaming/Aggregation/States/KeysCounter.h>
@@ -54,8 +55,13 @@ String WindowAggregationStep::getName() const
     return "WindowAggregation";
 }
 
-void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/)
+void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
+    /// Bind the budget to this pipeline, not the plan. Tumbling windows never retain closed panes.
+    auto window_params = params;
+    window_params.state = std::make_shared<StreamingState>(
+        grid.pane == grid.size ? 0 : params.max_closed_pane_bytes, params.min_free_disk_space, settings.temp_data_on_disk);
+
     const auto rows_header = std::make_shared<Block>(AssignPanesTransform::transformHeader(*input_headers.front()));
     const auto panes_header = std::make_shared<Block>(PaneAggregationTransform::transformHeader(params));
     const auto window_keys_counter = std::make_shared<KeysCounter>(params.max_rows_to_group_by);
@@ -75,7 +81,7 @@ void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<WindowAggregationTransform>(header, getOutputHeader(), params, grid, window_keys_counter);
+        return std::make_shared<WindowAggregationTransform>(header, getOutputHeader(), window_params, grid, window_keys_counter);
     });
 }
 

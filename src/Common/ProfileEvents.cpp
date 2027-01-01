@@ -565,6 +565,11 @@
     M(ExternalSortMerge, "Number of times temporary files were merged for sorting in external memory.", ValueType::Number) \
     M(ExternalSortCompressedBytes, "Number of compressed bytes written for sorting in external memory.", ValueType::Bytes) \
     M(ExternalSortUncompressedBytes, "Amount of data (uncompressed, before compression) written for sorting in external memory.", ValueType::Bytes) \
+    M(StreamingAggregationClosedPaneInputBytes, "Estimated size of all closed pane fragments admitted to overlapping streaming windows, including those written directly to temporary storage.", ValueType::Bytes) \
+    M(StreamingAggregationSpillFiles, "Number of temporary files created for closed panes of streaming aggregations.", ValueType::Number) \
+    M(StreamingAggregationSpillWriteBytes, "Compressed bytes written to temporary storage for streaming aggregation.", ValueType::Bytes) \
+    M(StreamingAggregationSpillUncompressedBytes, "Uncompressed bytes written to temporary storage for streaming aggregation.", ValueType::Bytes) \
+    M(StreamingAggregationSpillReadBytes, "Compressed bytes read from spilled panes of streaming aggregations, counted once per complete read.", ValueType::Bytes) \
     M(ExternalAggregationWritePart, "Number of times a temporary file was written to disk for aggregation in external memory.", ValueType::Number) \
     M(ExternalAggregationMerge, "Number of times temporary files were merged for aggregation in external memory.", ValueType::Number) \
     M(ExternalAggregationCompressedBytes, "Number of bytes written to disk for aggregation in external memory.", ValueType::Bytes) \

@@ -247,9 +247,10 @@ Chunks convertStatesByKeyToChunks(const StreamingAggregationParams & params, con
 
 }
 
-StatesTable::StatesTable(const StreamingAggregationParams & params_, const KeysCounterPtr & keys_counter_)
+StatesTable::StatesTable(const StreamingAggregationParams & params_, const KeysCounterPtr & keys_counter_, StreamingStateKind kind)
     : params(params_)
     , keys_counter(keys_counter_)
+    , memory_usage(getStreamingStateMetric(kind), 0)
     , arena(std::make_shared<Arena>())
 {
 }
@@ -257,6 +258,14 @@ StatesTable::StatesTable(const StreamingAggregationParams & params_, const KeysC
 StatesTable::~StatesTable()
 {
     destroyStates(params, per_key_groups, states_without_key);
+}
+
+void StatesTable::updateMemoryUsage()
+{
+    /// Capacity owned by the table. Dynamic allocations outside the arena inside an
+    /// aggregate function are tracked by the query, but cannot be attributed here.
+    const auto bytes = arena->allocatedBytes() + per_key_groups.getBufferSizeInBytes() + row_states_buffer.allocated_bytes();
+    memory_usage.changeTo(static_cast<Int64>(bytes));
 }
 
 void StatesTable::addRows(const Columns & columns, size_t rows)
@@ -277,6 +286,7 @@ void StatesTable::addRows(const Columns & columns, size_t rows)
 
     keys_counter->incrementAndCheck(per_key_groups.size() - keys_before);
     addRowsToStates(params, columns, row_states_buffer, *arena);
+    updateMemoryUsage();
 }
 
 void StatesTable::addStates(const Columns & columns, size_t rows)
@@ -297,6 +307,7 @@ void StatesTable::addStates(const Columns & columns, size_t rows)
 
     keys_counter->incrementAndCheck(per_key_groups.size() - keys_before);
     mergeRowsIntoStates(params, columns, row_states_buffer, *arena);
+    updateMemoryUsage();
 }
 
 Chunk StatesTable::updateStatesAndFinalize(const Columns & columns, size_t rows)
@@ -317,6 +328,7 @@ Chunk StatesTable::updateStatesAndFinalize(const Columns & columns, size_t rows)
 
     keys_counter->incrementAndCheck(per_key_groups.size() - keys_before);
     addRowsToStates(params, columns, row_states_buffer, *arena);
+    updateMemoryUsage();
 
     if (params.keys.empty())
         return finalizeStatesWithoutKey(params, states_without_key, *arena);
@@ -324,7 +336,7 @@ Chunk StatesTable::updateStatesAndFinalize(const Columns & columns, size_t rows)
         return finalizeUpdatedStatesByKey(params, raw_key_columns, row_states_buffer, *arena);
 }
 
-Chunks StatesTable::convertToStatesChunks()
+Chunks StatesTable::convertToStatesChunks(size_t * retained_bytes)
 {
     chassert(arena);
     keys_counter->decrement(per_key_groups.size());
@@ -334,6 +346,16 @@ Chunks StatesTable::convertToStatesChunks()
         chunks = convertStatesWithoutKeyToChunks(params, arena, states_without_key);
     else
         chunks = convertStatesByKeyToChunks(params, arena, per_key_groups);
+
+    if (retained_bytes)
+    {
+        /// Every aggregate column created by `makeStatesColumns` holds the same
+        /// foreign arena, excluded from `ColumnAggregateFunction::allocatedBytes`.
+        /// Key columns own their reconstructed values. With keys alone the arena dies here.
+        *retained_bytes = params.aggregates.empty() || chunks.empty() ? 0 : arena->allocatedBytes();
+        for (const auto & chunk : chunks)
+            *retained_bytes += chunk.allocatedBytes();
+    }
 
     arena.reset();
     return chunks;

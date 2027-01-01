@@ -15,6 +15,8 @@ namespace Setting
 {
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 max_rows_to_group_by;
+    extern const SettingsUInt64 max_bytes_in_streaming_aggregation_closed_panes;
+    extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
 }
 
 namespace
@@ -100,6 +102,9 @@ StreamingAggregationParams StreamingAggregationParams::create(const Block & inpu
         std::move(aggregates),
         std::move(argument_positions),
         std::move(states_layout),
+        settings[Setting::max_bytes_in_streaming_aggregation_closed_panes],
+        settings[Setting::min_free_disk_space_for_temporary_data],
+        nullptr,
     };
 }
 

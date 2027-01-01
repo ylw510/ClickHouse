@@ -74,7 +74,7 @@ void GlobalAggregationTransform::work()
 GlobalAggregationTransform::GlobalAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const KeysCounterPtr & keys_counter_)
     : IProcessor({input_header_}, {output_header_})
     , params(params_)
-    , states_table(params, keys_counter_)
+    , states_table(params, keys_counter_, StreamingStateKind::Global)
 {
 }
 
